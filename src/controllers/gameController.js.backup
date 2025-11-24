@@ -1,0 +1,133 @@
+const GameHistory = require('../models/GameHistory');
+const User = require('../models/User');
+const ProvablyFair = require('../utils/provablyFair');
+
+// @desc    Create new game
+// @route   POST /api/games/create
+// @access  Private
+const createGame = async (req, res) => {
+    try {
+        const { betAmount, choice } = req.body;
+        const userId = req.user.id;
+
+        if (!betAmount || betAmount <= 0) {
+            return res.status(400).json({
+                success: false,
+                message: 'Valid bet amount is required'
+            });
+        }
+
+        // Check user balance
+        const user = await User.findById(userId);
+        if (!user) {
+            return res.status(404).json({
+                success: false,
+                message: 'User not found'
+            });
+        }
+
+        if (user.balance < betAmount) {
+            return res.status(400).json({
+                success: false,
+                message: 'Insufficient balance'
+            });
+        }
+
+        // Generate provably fair seeds
+        const serverSeed = ProvablyFair.generateServerSeed();
+        const clientSeed = ProvablyFair.generateClientSeed();
+        const result = ProvablyFair.calculateResult(serverSeed.seed, clientSeed, 0);
+
+        // Create game record
+        const game = await GameHistory.create({
+            gameId: 'game_' + Date.now(),
+            provablyFair: {
+                serverSeed: serverSeed.seed,
+                serverSeedHash: serverSeed.hash,
+                clientSeed: clientSeed,
+                nonce: 0,
+                resultHash: result.hash
+            },
+            player1: {
+                userId: userId,
+                username: user.getDisplayName(),
+                choice: choice || 'heads',
+                betAmount: betAmount
+            },
+            player2: {
+                username: 'Bot_Opponent',
+                choice: result.result === 'heads' ? 'tails' : 'heads',
+                betAmount: betAmount,
+                isBot: true
+            },
+            coinResult: result.result,
+            winner: 'pending',
+            betAmount: betAmount,
+            totalPot: betAmount * 2,
+            feeAmount: (betAmount * 2) * 0.02,
+            payout: (betAmount * 2) * 0.98,
+            isBotGame: true,
+            status: 'active'
+        });
+
+        // Deduct bet amount from user
+        await user.updateBalance(-betAmount, 'game_bet', `Game bet - ${game.gameId}`, game.gameId);
+
+        res.status(201).json({
+            success: true,
+            message: 'Game created successfully',
+            data: {
+                gameId: game.gameId,
+                betAmount: betAmount,
+                yourChoice: choice,
+                totalPot: game.totalPot,
+                provablyFair: {
+                    serverSeedHash: serverSeed.hash,
+                    clientSeed: clientSeed,
+                    nonce: 0
+                }
+            }
+        });
+
+    } catch (error) {
+        res.status(500).json({
+            success: false,
+            message: 'Error creating game',
+            error: error.message
+        });
+    }
+};
+
+// @desc    Get game result
+// @route   GET /api/games/:id/result
+// @access  Public
+const getGameResult = async (req, res) => {
+    try {
+        const gameId = req.params.id;
+        
+        const game = await GameHistory.findOne({ gameId });
+        if (!game) {
+            return res.status(404).json({
+                success: false,
+                message: 'Game not found'
+            });
+        }
+
+        res.status(200).json({
+            success: true,
+            message: 'Game result retrieved',
+            data: game
+        });
+    } catch (error) {
+        res.status(500).json({
+            success: false,
+            message: 'Error getting game result',
+            error: error.message
+        });
+    }
+};
+
+module.exports = {
+    createGame,
+    getGameResult
+};
